@@ -1,0 +1,143 @@
+{
+  "name": "css-agent",
+  "displayName": "CSS Agent",
+  "description": "A CSS expert chat participant that helps with complex CSS issues, debugging, and intelligent suggestions",
+  "version": "0.0.1",
+  "publisher": "css-agent",
+  "engines": {
+    "vscode": "^1.103.0"
+  },
+  "categories": [
+    "AI",
+    "Chat"
+  ],
+  "activationEvents": [],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "chatParticipants": [
+      {
+        "id": "css-agent.cssExpert",
+        "name": "css",
+        "description": "CSS expert that helps with complex CSS issues, debugging, and intelligent suggestions",
+        "isSticky": true
+      }
+    ],
+    "commands": [
+      {
+        "command": "css-agent.quickFixCentering",
+        "title": "CSS Agent: Quick Fix - Centering",
+        "category": "CSS"
+      },
+      {
+        "command": "css-agent.analyzeSelectedCSS",
+        "title": "CSS Agent: Analyze Selected CSS",
+        "category": "CSS"
+      },
+      {
+        "command": "css-agent.explainInChat",
+        "title": "CSS Agent: Explain in Chat",
+        "category": "CSS"
+      },
+      {
+        "command": "css-agent.findConflicts",
+        "title": "CSS Agent: Find CSS Conflicts",
+        "category": "CSS"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "css-agent.analyzeSelectedCSS",
+          "when": "editorHasSelection && (resourceLangId == css || resourceLangId == scss || resourceLangId == less)",
+          "group": "cssagent@1"
+        },
+        {
+          "command": "css-agent.explainInChat",
+          "when": "editorHasSelection && (resourceLangId == css || resourceLangId == scss || resourceLangId == less)",
+          "group": "cssagent@2"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "CSS Agent",
+      "properties": {
+        "cssAgent.modelProvider": {
+          "type": "string",
+          "enum": [
+            "copilot",
+            "local",
+            "auto"
+          ],
+          "default": "auto",
+          "description": "Model provider to use (copilot, local, or auto)",
+          "enumDescriptions": [
+            "Use GitHub Copilot models only",
+            "Use local model (Ollama/LM Studio) only",
+            "Try local first, fallback to Copilot"
+          ]
+        },
+        "cssAgent.localModel.endpoint": {
+          "type": "string",
+          "default": "http://localhost:11434",
+          "description": "Local model endpoint URL (e.g., Ollama: http://localhost:11434, LM Studio: http://localhost:1234)"
+        },
+        "cssAgent.localModel.name": {
+          "type": "string",
+          "default": "codellama:13b",
+          "description": "Local model name (e.g., codellama:13b, deepseek-coder:6.7b, phi3:medium)"
+        },
+        "cssAgent.localModel.type": {
+          "type": "string",
+          "enum": [
+            "ollama",
+            "lmstudio",
+            "openai-compatible"
+          ],
+          "default": "ollama",
+          "description": "Type of local model server"
+        },
+        "cssAgent.enableQuickFixes": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable quick fix commands (centering, analyze, etc.)"
+        },
+        "cssAgent.enableContextMenu": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show CSS Agent commands in editor context menu"
+        },
+        "cssAgent.autoDetectIssues": {
+          "type": "boolean",
+          "default": false,
+          "description": "Automatically detect and highlight CSS issues (experimental)"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run package",
+    "compile": "npm run check-types && npm run lint && node esbuild.js",
+    "watch": "npm-run-all -p watch:*",
+    "watch:esbuild": "node esbuild.js --watch",
+    "watch:tsc": "tsc --noEmit --watch --project tsconfig.json",
+    "package": "npm run check-types && npm run lint && node esbuild.js --production",
+    "compile-tests": "tsc -p . --outDir out",
+    "watch-tests": "tsc -p . -w --outDir out",
+    "pretest": "npm run compile-tests && npm run compile && npm run lint",
+    "check-types": "tsc --noEmit",
+    "lint": "eslint src",
+    "test": "vscode-test"
+  },
+  "devDependencies": {
+    "@types/vscode": "^1.103.0",
+    "@types/mocha": "^10.0.10",
+    "@types/node": "22.x",
+    "typescript-eslint": "^8.46.3",
+    "eslint": "^9.39.1",
+    "esbuild": "^0.27.0",
+    "npm-run-all": "^4.1.5",
+    "typescript": "^5.9.3",
+    "@vscode/test-cli": "^0.0.12",
+    "@vscode/test-electron": "^2.5.2"
+  }
+}

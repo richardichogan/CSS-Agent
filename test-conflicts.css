@@ -1,0 +1,21 @@
+/* Secondary test file for Find Conflicts command */
+
+/* This selector is duplicated in test-commands.css
+   Running "Find Conflicts" should detect this */
+.duplicate-selector {
+  color: red;  /* Different from test-commands.css! */
+  font-weight: bold;
+}
+
+/* Another duplicate for testing */
+.centering-test {
+  /* Different implementation than test-commands.css */
+  text-align: center;
+  line-height: 400px;
+}
+
+/* Unique selector (should not be flagged) */
+.unique-selector {
+  background: linear-gradient(45deg, #667eea 0%, #764ba2 100%);
+  padding: 2rem;
+}

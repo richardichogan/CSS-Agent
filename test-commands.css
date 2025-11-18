@@ -1,0 +1,99 @@
+/* Test file for CSS Agent commands */
+
+/* Test 1: Quick Fix Centering
+   Action: Select this selector and run "Quick Fix Centering"
+   Expected: Flexbox centering properties should be inserted */
+.centering-test {
+  width: 400px;
+  height: 400px;
+  background: lightblue;
+}
+
+/* Test 2: Analyze Selected CSS - Z-index without position
+   Action: Select this rule and run "Analyze Selected CSS"
+   Expected: Should warn about z-index requiring position */
+.zindex-test {
+  z-index: 100;
+  background: lightcoral;
+}
+
+/* Test 3: Analyze Selected CSS - Fixed width
+   Action: Select this rule and run "Analyze Selected CSS"
+   Expected: Should warn about fixed width not being responsive */
+.fixed-width-test {
+  width: 600px;
+  height: 200px;
+}
+
+/* Test 4: Analyze Selected CSS - !important overuse
+   Action: Select this rule and run "Analyze Selected CSS"
+   Expected: Should warn about !important overuse */
+.important-test {
+  color: red !important;
+  font-size: 16px !important;
+  margin: 20px !important;
+}
+
+/* Test 5: Analyze Selected CSS - Flex without wrap
+   Action: Select this rule and run "Analyze Selected CSS"
+   Expected: Should suggest adding flex-wrap */
+.flex-test {
+  display: flex;
+  gap: 10px;
+}
+
+/* Test 6: Analyze Selected CSS - Absolute positioning
+   Action: Select this rule and run "Analyze Selected CSS"
+   Expected: Should warn about brittle absolute positioning */
+.absolute-test {
+  position: absolute;
+  top: 50px;
+  left: 100px;
+}
+
+/* Test 7: Explain in Chat
+   Action: Select this rule and run "Explain in Chat"
+   Expected: Chat should open with this CSS pre-loaded */
+.complex-layout {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 20px;
+  padding: 20px;
+}
+
+/* Test 8: Find Conflicts - Duplicate selector
+   Create another CSS file with .duplicate-selector
+   Action: Run "Find Conflicts" command
+   Expected: Should detect this selector appears in multiple files */
+.duplicate-selector {
+  color: blue;
+  font-size: 14px;
+}
+
+/* Test 9: Multiple issues in one rule
+   Action: Select this rule and run "Analyze Selected CSS"
+   Expected: Should detect multiple issues (fixed width, !important, z-index) */
+.multiple-issues {
+  width: 800px;
+  z-index: 50;
+  color: green !important;
+}
+
+/* Test 10: Vendor prefixes missing
+   Action: Select this rule and run "Analyze Selected CSS"
+   Expected: Should warn about missing vendor prefixes for backdrop-filter */
+.backdrop-test {
+  backdrop-filter: blur(10px);
+  background: rgba(255, 255, 255, 0.5);
+}
+
+/* Test 11: Good CSS (should pass analysis)
+   Action: Select this rule and run "Analyze Selected CSS"
+   Expected: Should report no issues or minimal warnings */
+.good-css {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  max-width: 100%;
+  padding: clamp(1rem, 5vw, 2rem);
+}
