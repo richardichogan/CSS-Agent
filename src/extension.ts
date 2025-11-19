@@ -1,6 +1,8 @@
 // The module 'vscode' contains the VS Code extensibility API
 // Import the module and reference it with the alias vscode in your code below
 import * as vscode from 'vscode';
+import * as childProcess from 'child_process';
+import * as os from 'os';
 import { 
 	sendLocalModelRequest, 
 	testLocalModelConnection, 
@@ -8,8 +10,20 @@ import {
 	getModelProvider 
 } from './localModel';
 import { getRelevantKnowledge } from './cssKnowledge';
+import { 
+	connectToChrome, 
+	getComputedStyles, 
+	getParentStyles, 
+	analyzeCenteringIssue,
+	formatComputedStyles,
+	testCSSFix
+} from './devtools';
 
 const CSS_EXPERT_ID = 'css-agent.cssExpert';
+
+// Track repeated questions and browser launch offers
+const questionHistory: Map<string, number> = new Map();
+const browserLaunchOfferedForQuestion: Set<string> = new Set();
 
 // CSS Protocol Instructions - 5-Phase Investigation System
 const CSS_PROTOCOL_INSTRUCTIONS = `
@@ -50,12 +64,14 @@ Required Actions:
 - ⚠️ ONLY ask for screenshot if element class is completely ambiguous
 - ⚠️ ONLY ask for DevTools if multiple selectors have same name
 - ✅ INSTEAD: Search workspace files first, read component code, infer structure
+- ✅ **USE BROWSER DEVTOOLS** - If Chrome/Edge is running with debugging, connect automatically
 
 **Automatic Detection:**
 - Search for className in .tsx/.jsx files
 - Read the component to see full DOM structure
 - Identify all parent containers automatically
 - Detect frameworks (React Flow, Material-UI) from imports
+- **Connect to browser DevTools to get live computed styles** (if available)
 
 **Output Format:**
 \`\`\`
@@ -66,8 +82,14 @@ HTML Structure (AUTO-DETECTED from components/Device.tsx):
   </div>
 </div>
 
+🌐 Browser DevTools:
+✅ Connected to Chrome/Edge
+✅ Element found at position: (10px, 10px)
+✅ Should be at: (150px, 100px) for center
+
 Detected Issue: User says "icon not centered"
 Analysis: Icon should be centered in container
+Browser confirms: Element offset by 140px left, 90px up
 \`\`\`
 
 ---
@@ -396,14 +418,37 @@ async function searchForCSSClass(className: string): Promise<string> {
 		: `No instances of ${className} found`;
 }
 
-// Helper function to gather workspace context for CSS debugging
-async function gatherWorkspaceContext(): Promise<string> {
+// Helper function to gather workspace AND browser context for CSS debugging
+async function gatherWorkspaceContext(userMessage: string, shouldOfferBrowserLaunch: boolean): Promise<string> {
 	const cssFiles = await findCSSFiles();
 	const workspaceFolders = vscode.workspace.workspaceFolders;
 	
 	let context = `\n## Workspace Context:\n`;
 	context += `- CSS Files: ${cssFiles.length} files found\n`;
 	context += `- Workspace: ${workspaceFolders?.[0]?.name || 'Unknown'}\n`;
+	
+	// Try to connect to browser DevTools
+	let browserConnected = false;
+	try {
+		const client = await connectToChrome();
+		if (client) {
+			context += `- 🌐 Browser: Connected to Chrome/Edge DevTools ✅\n`;
+			context += `- Browser can provide live computed styles and positions\n`;
+			browserConnected = true;
+		}
+	} catch (err) {
+		// Browser not connected - might offer to launch it
+	}
+	
+	// Only offer browser launch if it's a complex issue and we should suggest it
+	if (!browserConnected && shouldOfferBrowserLaunch) {
+		context += `- 🌐 Browser: Not connected\n`;
+		context += `- 💡 TIP: This looks complex - I can launch your browser with debugging for 100% accurate analysis.\n`;
+		context += `- 🚀 Would you like me to launch Edge/Chrome now? (Say "yes" or "launch browser")\n`;
+	} else if (!browserConnected) {
+		context += `- 🌐 Browser: Not connected (can be enabled if needed)\n`;
+	}
+	
 	context += `\nAvailable CSS Files:\n`;
 	
 	cssFiles.slice(0, 20).forEach(file => {
@@ -416,6 +461,80 @@ async function gatherWorkspaceContext(): Promise<string> {
 	}
 	
 	return context;
+}
+
+// Helper function to determine if we should offer browser launch
+function shouldOfferBrowserLaunchHelper(userMessage: string): boolean {
+	// Normalize the message for comparison
+	const normalizedMessage = userMessage.toLowerCase().trim();
+	
+	// Track how many times this question has been asked
+	const questionCount = questionHistory.get(normalizedMessage) || 0;
+	questionHistory.set(normalizedMessage, questionCount + 1);
+	
+	// Complex issue indicators (layout, positioning, visual rendering)
+	const complexIssueKeywords = [
+		'center', 'centering', 'position', 'layout', 'alignment', 'spacing',
+		'overlap', 'z-index', 'stacking', 'render', 'display',
+		'flexbox', 'grid', 'float', 'transform', 'animation',
+		'responsive', 'breakpoint', 'media query', 'viewport',
+		'computed', 'cascade', 'inheritance', 'specificity'
+	];
+	
+	const isComplexIssue = complexIssueKeywords.some(keyword => 
+		normalizedMessage.includes(keyword)
+	);
+	
+	// Repeated question (asked 2+ times)
+	const isRepeatedQuestion = questionCount >= 2;
+	
+	// Only offer if:
+	// 1. It's a complex issue (first time), OR
+	// 2. Same question asked 2+ times (suggests file-based analysis isn't helping)
+	// AND we haven't already offered for this question
+	const shouldOffer = (isComplexIssue || isRepeatedQuestion) && 
+		!browserLaunchOfferedForQuestion.has(normalizedMessage);
+	
+	if (shouldOffer) {
+		browserLaunchOfferedForQuestion.add(normalizedMessage);
+	}
+	
+	return shouldOffer;
+}
+
+// Helper function to get live browser data for an element
+async function getBrowserContext(selector: string): Promise<string> {
+	try {
+		const client = await connectToChrome();
+		if (!client) {
+			return '\n💡 TIP: Launch Chrome/Edge with `--remote-debugging-port=9222` to get live browser data\n';
+		}
+		
+		let context = '\n## 🌐 Live Browser Data:\n\n';
+		
+		// Get element styles
+		const elementInfo = await getComputedStyles(client, selector);
+		if (elementInfo) {
+			context += formatComputedStyles(elementInfo);
+		}
+		
+		// Get parent styles
+		const parentInfo = await getParentStyles(client, selector);
+		if (parentInfo) {
+			context += '\n' + formatComputedStyles(parentInfo);
+		}
+		
+		// Analyze centering if applicable
+		if (elementInfo && parentInfo) {
+			const centerAnalysis = await analyzeCenteringIssue(client, selector);
+			context += '\n' + centerAnalysis;
+		}
+		
+		return context;
+		
+	} catch (err) {
+		return '\n💡 Could not connect to browser. Launch Chrome/Edge with `--remote-debugging-port=9222` for live debugging.\n';
+	}
 }
 
 // This method is called when your extension is activated
@@ -434,8 +553,19 @@ export function activate(context: vscode.ExtensionContext) {
 		// Get the user's message
 		const userMessage = request.prompt;
 		
+		// Check if user is responding to browser launch prompt
+		if (/^(yes|launch|launch browser|start browser|open browser)$/i.test(userMessage.trim())) {
+			stream.markdown('🚀 Launching your browser with debugging enabled...\n');
+			await vscode.commands.executeCommand('css-agent.launchBrowserWithDebug');
+			stream.markdown('\n✅ Browser launched! Once your web app loads, ask me to debug any CSS issue.\n');
+			return;
+		}
+		
 		// Check if this is a debugging/investigation request
 		const isDebuggingRequest = /debug|investigate|fix|issue|problem|not working|broken|wrong/i.test(userMessage);
+		
+		// Determine if we should offer browser launch (smart detection)
+		const shouldOfferBrowserLaunch = isDebuggingRequest && shouldOfferBrowserLaunchHelper(userMessage);
 		
 		// Send a progress message
 		stream.progress(isDebuggingRequest 
@@ -447,7 +577,7 @@ export function activate(context: vscode.ExtensionContext) {
 			let workspaceContext = '';
 			if (isDebuggingRequest) {
 				stream.progress('Gathering workspace context...');
-				workspaceContext = await gatherWorkspaceContext();
+				workspaceContext = await gatherWorkspaceContext(userMessage, shouldOfferBrowserLaunch);
 			}
 
 			// Get relevant CSS knowledge based on user's question
@@ -731,11 +861,113 @@ function registerCommands(context: vscode.ExtensionContext) {
 		}
 	});
 
+	// Command: Connect to Browser DevTools
+	const connectBrowser = vscode.commands.registerCommand('css-agent.connectBrowser', async () => {
+		try {
+			vscode.window.showInformationMessage('🔌 Connecting to browser DevTools...');
+			
+			const client = await connectToChrome();
+			
+			if (client) {
+				vscode.window.showInformationMessage('✅ Connected to Chrome/Edge DevTools! You can now get live browser data.');
+			} else {
+				const action = await vscode.window.showWarningMessage(
+					'❌ Could not connect to browser. Launch Chrome/Edge with debugging enabled.',
+					'Show Instructions'
+				);
+				
+				if (action === 'Show Instructions') {
+					const doc = await vscode.workspace.openTextDocument(
+						vscode.Uri.file(context.asAbsolutePath('DEVTOOLS-INTEGRATION.md'))
+					);
+					vscode.window.showTextDocument(doc);
+				}
+			}
+		} catch (err) {
+			vscode.window.showErrorMessage(`Failed to connect: ${err instanceof Error ? err.message : 'Unknown error'}`);
+		}
+	});
+
+	// Command: Launch Browser with Debugging Enabled
+	const launchBrowserWithDebug = vscode.commands.registerCommand('css-agent.launchBrowserWithDebug', async () => {
+		try {
+			const platform = os.platform();
+			let browserCommand: string;
+			let browserName: string;
+
+			if (platform === 'darwin') {
+				// macOS - Try Edge first, then Chrome
+				const edgePath = '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge';
+				const chromePath = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+				
+				if (require('fs').existsSync(edgePath)) {
+					browserCommand = `"${edgePath}" --remote-debugging-port=9222 --user-data-dir="/tmp/chrome-debug-profile" &`;
+					browserName = 'Edge';
+				} else if (require('fs').existsSync(chromePath)) {
+					browserCommand = `"${chromePath}" --remote-debugging-port=9222 --user-data-dir="/tmp/chrome-debug-profile" &`;
+					browserName = 'Chrome';
+				} else {
+					vscode.window.showErrorMessage('❌ Could not find Edge or Chrome. Please install Edge or Chrome first.');
+					return;
+				}
+			} else if (platform === 'win32') {
+				// Windows - Try Edge first, then Chrome
+				const edgePath = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
+				const chromePath = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+				
+				if (require('fs').existsSync(edgePath)) {
+					browserCommand = `start "" "${edgePath}" --remote-debugging-port=9222 --user-data-dir="%TEMP%\\chrome-debug-profile"`;
+					browserName = 'Edge';
+				} else if (require('fs').existsSync(chromePath)) {
+					browserCommand = `start "" "${chromePath}" --remote-debugging-port=9222 --user-data-dir="%TEMP%\\chrome-debug-profile"`;
+					browserName = 'Chrome';
+				} else {
+					vscode.window.showErrorMessage('❌ Could not find Edge or Chrome. Please install Edge or Chrome first.');
+					return;
+				}
+			} else {
+				// Linux
+				browserCommand = 'google-chrome --remote-debugging-port=9222 --user-data-dir="/tmp/chrome-debug-profile" &';
+				browserName = 'Chrome';
+			}
+
+			vscode.window.showInformationMessage(`🚀 Launching ${browserName} with debugging enabled...`);
+			
+			childProcess.exec(browserCommand, (error: Error | null) => {
+				if (error) {
+					vscode.window.showErrorMessage(`Failed to launch ${browserName}: ${error.message}`);
+				} else {
+					setTimeout(async () => {
+						vscode.window.showInformationMessage(
+							`✅ ${browserName} launched! Now open your web app in the browser, then ask @css to debug CSS issues.`
+						);
+						
+						// Auto-connect after a short delay
+						setTimeout(async () => {
+							try {
+								const client = await connectToChrome();
+								if (client) {
+									vscode.window.showInformationMessage('✅ Connected to DevTools! Ready for CSS debugging.');
+								}
+							} catch (err) {
+								// Silent fail - user can manually connect later
+							}
+						}, 2000);
+					}, 1500);
+				}
+			});
+		} catch (err) {
+			vscode.window.showErrorMessage(`Failed to launch browser: ${err instanceof Error ? err.message : 'Unknown error'}`);
+		}
+	});
+
 	context.subscriptions.push(
 		quickFixCentering,
 		analyzeSelectedCSS,
 		explainInChat,
-		findConflicts
+		findConflicts,
+		connectBrowser,
+		launchBrowserWithDebug
 	);
 }
 
