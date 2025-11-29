@@ -35,6 +35,58 @@ When you ask the agent to debug/fix CSS issues, it **automatically follows** a c
 4. **🔬 Phase 4: Multi-Level Analysis** - Checks every nesting level for issues
 5. **✅ Phase 5: Solution Design** - Proposes ONE complete fix with full explanation
 
+### 🛠 Debug Helper (Runtime Validation & Flow Tracing)
+
+For bugs that span CSS + application logic, the agent now exposes **validation tooling** (see `DEBUG-VALIDATOR-GUIDE.md`):
+
+| Capability | What It Does | Why It Matters |
+|------------|--------------|----------------|
+| Flow Trace (`trace flow`) | Maps user interaction → component mount → side-effect → API call | Prevents guessing, finds premature triggers (e.g. auto simulation) |
+| State Snapshots (`snapshot before/after`) | Captures JSON/file state before & after actions | Confirms real mutation instead of assumed change |
+| Side-Effect Detection (`assert no API calls before ...`) | Detects unintended calls before explicit user action | Stops silent lifecycle execution (React double-mount) |
+| Test Coverage Validation (`validate test covers ...`) | Checks integration test matches actual flow | Ensures bugs get reproducible test before fixing |
+| Fix Workflow (`use debug helper to fix ...`) | Orchestrates multi-phase validation (logs, tests, health, rollback) | Prevents premature "fixed" claims |
+| Logging Suggestions (`add logging to ...`) | Identifies insertion points for structured logs | Improves observability long-term |
+
+Call examples:
+```
+@css trace flow from Continue button to match simulation
+@css assert no API calls before "Kick Off"
+@css snapshot before "Kick Off" in fixtures.json
+@css validate test covers Continue → Screen → Kick Off → Simulation
+@css use debug helper to fix match already played issue
+```
+
+### 🎨 Style Governance (Proactive Quality Layer)
+
+Beyond reactive debugging, the agent can now surface **consistency issues** to prevent future layout regressions:
+
+| Tool | Command | Purpose |
+|------|---------|---------|
+| Style Audit | `audit styles` | Scans components/CSS for button variant gaps, spacing scale drift, raw colors, font scale anomalies |
+| Pattern Enforcement | `enforce patterns` | High-level compliance summary (variants, spacing scale, token usage) |
+| Semantic Diff | `semantic diff BEFORE ... ||| AFTER ...` | Annotates accessibility / structure / style impact of changes |
+| Match Phase Theming | `phase theme prematch` / `phase theme in-progress` | Generates tokenized CSS variables for lifecycle UI states |
+
+Example semantic diff:
+```
+@css semantic diff BEFORE <button>Start</button> ||| AFTER <button aria-label="Start match" class="btn btn-primary">Start</button>
+```
+
+### 🧭 Backend Debugging Roadmap (Planned)
+
+Planned enhancements to extend validation deeper into application logic:
+
+| Planned Module | Goal |
+|----------------|------|
+| API Contract Validator | Compare runtime JSON responses to TS interfaces/OpenAPI → detect drift |
+| Log Anomaly Clustering | Group similar error messages to surface truly new failures post-fix |
+| Performance Snapshot Tool | Baseline & compare endpoint latency + memory before/after a change |
+| Deep Endpoint Flow Trace | Map controller → service → repository chain from usage patterns |
+| Integration Test Scaffolder | Auto-generate Jest test skeleton from traced flow steps |
+
+If you want these accelerated, open an issue or request implementation in chat (`@css implement backend contract validator`).
+
 ### 🎓 Expert CSS Help
 
 - **Powered by AI**: Uses GitHub Copilot's GPT-4o for intelligent responses
@@ -57,6 +109,18 @@ When you ask the agent to debug/fix CSS issues, it **automatically follows** a c
 1. Open VS Code Chat panel (`Cmd+Alt+I` or `Ctrl+Alt+I`)
 2. Type `@css` followed by your question
 3. For debugging, use keywords like: `debug`, `fix`, `issue`, `problem`
+
+### Style & Backend Helper Commands (Extended)
+
+```
+@css audit styles
+@css enforce patterns
+@css semantic diff BEFORE ... ||| AFTER ...
+@css phase theme in-progress
+@css trace flow from Continue to match simulation
+@css assert no API calls before "Kick Off"
+@css use debug helper to fix match already played issue
+```
 
 ### ⚡ Quick Commands (New!)
 
@@ -227,6 +291,11 @@ npm run watch
 npm test
 ```
 
+To run only style audit test:
+```bash
+npx jest styleAudit.test.ts
+```
+
 ## Tips for Best Results
 
 ### ✅ Provide Context
@@ -287,6 +356,15 @@ Initial release of CSS Agent:
 - 📊 Framework awareness
 - ✅ Approval-based changes
 - 📖 Comprehensive documentation
+
+### 0.0.2 (Unreleased)
+*Added internal tooling & governance layer*
+- 🛠 Debug Helper: flow tracing, snapshots, side-effect & test coverage validation
+- 🎨 Style governance: audit, pattern enforcement, semantic diff
+- 🏟 Match phase theming token generator
+- 🧭 Backend validation roadmap documented
+
+> Note: 0.0.2 features are active but version bump/tag pending—request a release when ready.
 
 ## Contributing
 

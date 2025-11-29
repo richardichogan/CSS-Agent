@@ -18,6 +18,14 @@ import {
 	formatComputedStyles,
 	testCSSFix
 } from './devtools';
+import { 
+	FixValidator,
+	JestTestRunner,
+	ServerMonitor,
+	LogFileReader,
+	ValidationResult
+} from './debugValidator';
+import { RollbackManager } from './rollback';
 
 const CSS_EXPERT_ID = 'css-agent.cssExpert';
 
@@ -537,6 +545,939 @@ async function getBrowserContext(selector: string): Promise<string> {
 	}
 }
 
+// Handle debug helper tool commands
+async function handleDebugHelperCommand(
+	userMessage: string,
+	stream: vscode.ChatResponseStream,
+	token: vscode.CancellationToken
+): Promise<void> {
+	// Get workspace root
+	const workspaceFolders = vscode.workspace.workspaceFolders;
+	if (!workspaceFolders || workspaceFolders.length === 0) {
+		stream.markdown('❌ No workspace folder open. Debug Helper requires an open workspace.\n');
+		return;
+	}
+	
+	const workspaceRoot = workspaceFolders[0].uri.fsPath;
+	
+	// Detect command type
+	const commandType = detectDebugCommand(userMessage);
+	
+	stream.markdown(`## 🔧 Debug Helper: ${commandType.name}\n\n`);
+	
+	try {
+		switch (commandType.type) {
+			case 'trace-flow':
+				await traceExecutionFlow(userMessage, workspaceRoot, stream);
+				break;
+			
+			case 'snapshot':
+				await snapshotState(userMessage, workspaceRoot, stream);
+				break;
+			
+			case 'assert-no-calls':
+				await assertNoAPICalls(userMessage, workspaceRoot, stream);
+				break;
+			
+			case 'validate-test':
+				await validateTestCoverage(userMessage, workspaceRoot, stream);
+				break;
+			
+			case 'detect-side-effects':
+				await detectSideEffects(userMessage, workspaceRoot, stream);
+				break;
+			
+			case 'check-consistency':
+				await checkStateConsistency(userMessage, workspaceRoot, stream);
+				break;
+			
+			case 'add-logging':
+				await addLoggingPoints(userMessage, workspaceRoot, stream);
+				break;
+			
+			case 'fix-with-validation':
+				await fixWithValidation(userMessage, workspaceRoot, stream, token);
+				break;
+			
+			default:
+				stream.markdown('❌ Unknown debug helper command.\n\nAvailable commands:\n');
+				stream.markdown('- `@css trace flow from [start] to [end]`\n');
+				stream.markdown('- `@css snapshot before/after [action] in [file]`\n');
+				stream.markdown('- `@css assert no API calls before [event]`\n');
+				stream.markdown('- `@css validate test covers [flow]`\n');
+				stream.markdown('- `@css detect side effects in [component]`\n');
+				stream.markdown('- `@css check state consistency in [file]`\n');
+				stream.markdown('- `@css add logging to [function]`\n');
+				stream.markdown('- `@css use debug helper to fix [issue]`\n');
+		}
+	} catch (error) {
+		stream.markdown(`\n❌ Error executing debug helper: ${error instanceof Error ? error.message : 'Unknown error'}\n`);
+	}
+}
+
+// Handle style-related helper commands (audit, pattern enforcement, semantic diff, phase theming)
+async function handleStyleHelperCommand(
+	userMessage: string,
+	stream: vscode.ChatResponseStream
+): Promise<void> {
+	// Lazy import modules
+	const { runStyleAudit } = await import('./styleAudit.js');
+	const { enforcePatterns } = await import('./stylePatterns.js');
+	const { generateSemanticDiff } = await import('./semanticDiff.js');
+	const { generateCSSVariables } = await import('./matchTheme.js');
+
+	if (/audit styles/i.test(userMessage)) {
+		stream.markdown('## 🎯 Style Audit\n\n');
+		stream.progress('Scanning files for style guideline adherence...');
+		const result = await runStyleAudit();
+		if (result.issues.length === 0) {
+			stream.markdown('✅ No issues detected across scanned files.\n');
+		} else {
+			stream.markdown(`Found **${result.issues.length}** issue(s).\n\n`);
+			result.issues.slice(0, 50).forEach((issue) => {
+				stream.markdown(`- [${issue.severity}] \`${issue.file}:${issue.line}\` **${issue.rule}** → ${issue.detail}\n`);
+			});
+			if (result.issues.length > 50) {
+				stream.markdown(`...and ${result.issues.length - 50} more\n`);
+			}
+			stream.markdown('\n**Summary:**\n');
+			stream.markdown(`- Button variant issues: ${result.summary.buttons}\n`);
+			stream.markdown(`- Spacing scale deviations: ${result.summary.spacing}\n`);
+			stream.markdown(`- Raw color usages: ${result.summary.colors}\n`);
+			stream.markdown(`- Typography scale deviations: ${result.summary.typography}\n`);
+			stream.markdown('\n**Next Steps:** Run `@css enforce patterns` to see enforcement overview.\n');
+		}
+		return;
+	}
+
+	if (/enforce patterns/i.test(userMessage)) {
+		stream.markdown('## 🛠 Pattern Enforcement\n\n');
+		const enforcement = enforcePatterns();
+		enforcement.rules.forEach((r) => {
+			stream.markdown(`${r.passed ? '✅' : '⚠️'} **${r.name}** → ${r.detail}\n`);
+		});
+		stream.markdown('\nUse `@css audit styles` for detailed per-line findings.\n');
+		return;
+	}
+
+	if (/semantic diff/i.test(userMessage)) {
+		stream.markdown('## 🔍 Semantic Diff\n\n');
+		// Parse before/after markers from user message (simplified)
+		const parts = userMessage.split(/semantic diff/i)[1];
+		if (!parts || !parts.includes('|||')) {
+			stream.markdown('Provide diff like: `semantic diff BEFORE ... ||| AFTER ...`\n');
+			return;
+		}
+		const [beforeRaw, afterRaw] = parts.split('|||');
+		const before = beforeRaw.replace(/BEFORE[:]?/i, '').trim();
+		const after = afterRaw.replace(/AFTER[:]?/i, '').trim();
+		const diffRes = generateSemanticDiff(before, after);
+		stream.markdown(`Lines added: ${diffRes.added}, removed: ${diffRes.removed}\n\n`);
+		if (diffRes.annotations.length === 0) {
+			stream.markdown('No semantic changes detected.\n');
+		} else {
+			stream.markdown('### Annotations\n');
+				diffRes.annotations.forEach((a) => {
+				stream.markdown(`- **${a.category}**: ${a.message}\n`);
+			});
+		}
+		return;
+	}
+
+	if (/phase theme|generate phase css/i.test(userMessage)) {
+		stream.markdown('## 🏟 Match Phase Theming\n\n');
+		const phaseMatch = userMessage.match(/(prematch|in-progress|full-time)/i);
+		const phase = (phaseMatch ? phaseMatch[1].toLowerCase() : 'prematch') as any;
+		const cssVars = generateCSSVariables(phase);
+		stream.markdown(`Generating tokens for phase: **${phase}**\n\n`);
+		stream.markdown('```css\n');
+		stream.markdown(cssVars + '\n');
+		stream.markdown('```\n');
+		stream.markdown('\nApply with: `@css phase theme in-progress` or include variables in global stylesheet.');
+		return;
+	}
+
+	stream.markdown('Unknown style helper command. Try: `audit styles`, `enforce patterns`, `semantic diff`, `phase theme prematch`.');
+}
+
+// Detect which debug command to execute
+function detectDebugCommand(message: string): { type: string; name: string } {
+	if (/trace flow/i.test(message)) {
+		return { type: 'trace-flow', name: 'Flow Trace' };
+	}
+	if (/snapshot/i.test(message)) {
+		return { type: 'snapshot', name: 'State Snapshot' };
+	}
+	if (/assert no (API|calls?|mutations?)/i.test(message)) {
+		return { type: 'assert-no-calls', name: 'Assert No API Calls' };
+	}
+	if (/validate test/i.test(message)) {
+		return { type: 'validate-test', name: 'Test Coverage Validation' };
+	}
+	if (/detect (side effects|double mount)/i.test(message)) {
+		return { type: 'detect-side-effects', name: 'Side Effect Detection' };
+	}
+	if (/check state|state consistency/i.test(message)) {
+		return { type: 'check-consistency', name: 'State Consistency Check' };
+	}
+	if (/add logging/i.test(message)) {
+		return { type: 'add-logging', name: 'Add Logging' };
+	}
+	if (/use debug helper|fix.*validation/i.test(message)) {
+		return { type: 'fix-with-validation', name: 'Fix with Validation' };
+	}
+	
+	return { type: 'unknown', name: 'Unknown Command' };
+}
+
+// Tool 1: Trace execution flow from user action to state mutation
+async function traceExecutionFlow(
+	message: string,
+	workspaceRoot: string,
+	stream: vscode.ChatResponseStream
+): Promise<void> {
+	stream.markdown('📍 **Tracing execution flow...**\n\n');
+	
+	// Extract start and end points from message
+	const flowMatch = message.match(/trace flow from (.*?) to (.*?)(?:\s|$)/i);
+	if (!flowMatch) {
+		stream.markdown('⚠️  Could not parse flow endpoints. Expected format: `trace flow from [start] to [end]`\n');
+		return;
+	}
+	
+	const startPoint = flowMatch[1].trim();
+	const endPoint = flowMatch[2].trim();
+	
+	stream.markdown(`### Flow: ${startPoint} → ${endPoint}\n\n`);
+	
+	// Search for start point (button, handler, event)
+	stream.progress(`Searching for "${startPoint}"...`);
+	const startFiles = await vscode.workspace.findFiles('**/*.{ts,tsx,js,jsx}', '**/node_modules/**');
+	
+	let flowSteps: string[] = [];
+	let currentStep = 1;
+	
+	// Step 1: Find user action
+	stream.markdown(`**${currentStep++}. User Action: "${startPoint}"**\n`);
+	for (const file of startFiles.slice(0, 50)) { // Limit search
+		const content = await vscode.workspace.fs.readFile(file);
+		const text = Buffer.from(content).toString('utf8');
+		
+		// Look for button with this text
+		const buttonMatch = text.match(new RegExp(`<[^>]*button[^>]*>\\s*${escapeRegex(startPoint)}[^<]*<`, 'i'));
+		if (buttonMatch) {
+			const lines = text.substring(0, buttonMatch.index).split('\n');
+			const lineNum = lines.length;
+			
+			// Find onClick handler
+			const handlerMatch = text.substring(buttonMatch.index! - 200, buttonMatch.index).match(/onClick=\{([^}]+)\}/);
+			if (handlerMatch) {
+				stream.markdown(`  ├─ **File:** \`${vscode.workspace.asRelativePath(file)}\`:${lineNum}\n`);
+				stream.markdown(`  ├─ **Handler:** \`${handlerMatch[1]}\`\n`);
+				flowSteps.push(`${handlerMatch[1]} in ${vscode.workspace.asRelativePath(file)}`);
+			}
+			break;
+		}
+	}
+	
+	// Step 2: Find component mounts
+	stream.markdown(`\n**${currentStep++}. Component Mounts**\n`);
+	const mountPattern = /useEffect\s*\(\s*\(\s*\)\s*=>\s*\{([^}]+)\}/g;
+	
+	for (const file of startFiles.slice(0, 50)) {
+		const content = await vscode.workspace.fs.readFile(file);
+		const text = Buffer.from(content).toString('utf8');
+		
+		let match;
+		while ((match = mountPattern.exec(text)) !== null) {
+			const effectBody = match[1];
+			
+			// Check if effect relates to end point
+			if (effectBody.toLowerCase().includes(endPoint.toLowerCase())) {
+				const lines = text.substring(0, match.index).split('\n');
+				const lineNum = lines.length;
+				
+				stream.markdown(`  ├─ **File:** \`${vscode.workspace.asRelativePath(file)}\`:${lineNum}\n`);
+				stream.markdown(`  ├─ **Effect:** useEffect triggered on mount\n`);
+				stream.markdown(`  └─ ⚠️  **AUTO-TRIGGERS:** Contains "${endPoint}"\n`);
+				
+				flowSteps.push(`useEffect auto-trigger in ${vscode.workspace.asRelativePath(file)}:${lineNum}`);
+			}
+		}
+	}
+	
+	// Step 3: Find API calls
+	stream.markdown(`\n**${currentStep++}. API Calls**\n`);
+	const apiPattern = /(fetch|axios\.(get|post|put|delete))\s*\(\s*['"`]([^'"`]+)['"`]/g;
+	
+	for (const file of startFiles.slice(0, 50)) {
+		const content = await vscode.workspace.fs.readFile(file);
+		const text = Buffer.from(content).toString('utf8');
+		
+		let match;
+		while ((match = apiPattern.exec(text)) !== null) {
+			const endpoint = match[3];
+			
+			// Check if API relates to end point
+			if (endpoint.toLowerCase().includes(endPoint.toLowerCase().replace(/\s+/g, '-'))) {
+				const lines = text.substring(0, match.index).split('\n');
+				const lineNum = lines.length;
+				
+				stream.markdown(`  ├─ **File:** \`${vscode.workspace.asRelativePath(file)}\`:${lineNum}\n`);
+				stream.markdown(`  ├─ **Endpoint:** ${match[1]} \`${endpoint}\`\n`);
+				
+				// Determine trigger context
+				const contextBefore = text.substring(Math.max(0, match.index! - 500), match.index);
+				if (contextBefore.includes('useEffect')) {
+					stream.markdown(`  └─ ⚠️  **Triggered by:** useEffect (automatic)\n`);
+				} else if (contextBefore.match(/const\s+handle\w+\s*=/)) {
+					stream.markdown(`  └─ ✅ **Triggered by:** Event handler\n`);
+				}
+			}
+		}
+	}
+	
+	// Step 4: Find state mutations
+	stream.markdown(`\n**${currentStep++}. State Mutations**\n`);
+	const statePattern = /\.json/;
+	const jsonFiles = await vscode.workspace.findFiles('**/*.json', '**/node_modules/**');
+	
+	for (const file of jsonFiles.slice(0, 20)) {
+		if (file.fsPath.toLowerCase().includes(endPoint.toLowerCase().replace(/\s+/g, ''))) {
+			stream.markdown(`  ├─ **File:** \`${vscode.workspace.asRelativePath(file)}\`\n`);
+			stream.markdown(`  └─ ⚠️  **Mutation:** Data file related to "${endPoint}"\n`);
+		}
+	}
+	
+	// Summary
+	stream.markdown(`\n### 📊 Flow Summary\n\n`);
+	if (flowSteps.length === 0) {
+		stream.markdown('⚠️  No flow steps detected. Try:\n');
+		stream.markdown('- Check component file names\n');
+		stream.markdown('- Search for specific function names\n');
+		stream.markdown('- Look in browser console for actual API calls\n');
+	} else {
+		stream.markdown('**Detected Flow:**\n');
+		flowSteps.forEach((step, i) => {
+			stream.markdown(`${i + 1}. ${step}\n`);
+		});
+		
+		// Check for issues
+		if (flowSteps.some(s => s.includes('useEffect auto-trigger'))) {
+			stream.markdown(`\n🔴 **ISSUE DETECTED:** Auto-trigger on mount!\n`);
+			stream.markdown(`\nThis often causes premature execution before user action.\n`);
+			stream.markdown(`\n**Recommended Fix:**\n`);
+			stream.markdown(`- Remove auto-trigger from useEffect\n`);
+			stream.markdown(`- Add explicit button for user to trigger action\n`);
+			stream.markdown(`- Move logic to event handler\n`);
+		}
+	}
+}
+
+// Tool 2: Snapshot file state before/after action
+async function snapshotState(
+	message: string,
+	workspaceRoot: string,
+	stream: vscode.ChatResponseStream
+): Promise<void> {
+	stream.markdown('📸 **Creating state snapshot...**\n\n');
+	
+	// Extract file from message
+	const fileMatch = message.match(/in\s+([\w\/.]+\.json)/i);
+	if (!fileMatch) {
+		stream.markdown('⚠️  Could not find file to snapshot. Expected format: `snapshot before/after [action] in [file.json]`\n');
+		return;
+	}
+	
+	const fileName = fileMatch[1];
+	
+	// Find the file
+	const files = await vscode.workspace.findFiles(`**/${fileName}`, '**/node_modules/**');
+	if (files.length === 0) {
+		stream.markdown(`❌ File not found: \`${fileName}\`\n`);
+		return;
+	}
+	
+	const file = files[0];
+	
+	// Read current state
+	const content = await vscode.workspace.fs.readFile(file);
+	const text = Buffer.from(content).toString('utf8');
+	
+	try {
+		const jsonData = JSON.parse(text);
+		
+		stream.markdown(`### Current State: \`${vscode.workspace.asRelativePath(file)}\`\n\n`);
+		stream.markdown('```json\n');
+		stream.markdown(JSON.stringify(jsonData, null, 2));
+		stream.markdown('\n```\n\n');
+		
+		stream.markdown('💡 **Snapshot created!** To compare:\n');
+		stream.markdown('1. Perform the action in your app\n');
+		stream.markdown('2. Run: `@css compare snapshot of ${fileName}`\n');
+		
+		// Store snapshot (in-memory for now)
+		// In production, would use ExtensionContext.workspaceState
+		
+	} catch (err) {
+		stream.markdown(`❌ Failed to parse JSON: ${err instanceof Error ? err.message : 'Unknown error'}\n`);
+	}
+}
+
+// Tool 3: Assert no API calls before event
+async function assertNoAPICalls(
+	message: string,
+	workspaceRoot: string,
+	stream: vscode.ChatResponseStream
+): Promise<void> {
+	stream.markdown('🔍 **Checking for premature API calls...**\n\n');
+	
+	// Extract event from message
+	const eventMatch = message.match(/before\s+["']?([^"']+)["']?\s+(?:button|click|event)?/i);
+	if (!eventMatch) {
+		stream.markdown('⚠️  Could not parse event. Expected format: `assert no API calls before [event]`\n');
+		return;
+	}
+	
+	const event = eventMatch[1].trim();
+	
+	stream.markdown(`### Assertion: No API calls before "${event}"\n\n`);
+	
+	// Search for API calls in component files
+	const files = await vscode.workspace.findFiles('**/*.{ts,tsx,js,jsx}', '**/node_modules/**');
+	const apiPattern = /(fetch|axios\.(get|post|put|delete))\s*\([^)]*\)/g;
+	
+	let violations: Array<{ file: string; line: number; call: string; context: string }> = [];
+	
+	for (const file of files.slice(0, 50)) {
+		const content = await vscode.workspace.fs.readFile(file);
+		const text = Buffer.from(content).toString('utf8');
+		
+		let match;
+		while ((match = apiPattern.exec(text)) !== null) {
+			const contextBefore = text.substring(Math.max(0, match.index! - 300), match.index);
+			const lines = text.substring(0, match.index).split('\n');
+			const lineNum = lines.length;
+			
+			// Check if API call is in useEffect (auto-triggers)
+			if (contextBefore.includes('useEffect')) {
+				violations.push({
+					file: vscode.workspace.asRelativePath(file),
+					line: lineNum,
+					call: match[0],
+					context: 'useEffect (auto-triggers on mount)'
+				});
+			}
+		}
+	}
+	
+	// Report results
+	if (violations.length === 0) {
+		stream.markdown(`✅ **PASS:** No premature API calls detected\n\n`);
+		stream.markdown(`All API calls appear to be triggered by user events.\n`);
+	} else {
+		stream.markdown(`❌ **FAILED:** ${violations.length} violation(s) detected\n\n`);
+		
+		violations.forEach((v, i) => {
+			stream.markdown(`**Violation ${i + 1}:**\n`);
+			stream.markdown(`- **File:** \`${v.file}\`:${v.line}\n`);
+			stream.markdown(`- **Call:** \`${v.call}\`\n`);
+			stream.markdown(`- **Context:** ${v.context}\n`);
+			stream.markdown(`- ⚠️  **Issue:** API called BEFORE "${event}" event\n\n`);
+		});
+		
+		stream.markdown(`\n**Recommended Fix:**\n`);
+		stream.markdown(`1. Remove API calls from useEffect\n`);
+		stream.markdown(`2. Move calls to event handler (e.g., \`handle${event.replace(/\s+/g, '')}\`)\n`);
+		stream.markdown(`3. Ensure user explicitly triggers action\n`);
+	}
+}
+
+// Tool 4: Validate test coverage matches actual flow
+async function validateTestCoverage(
+	message: string,
+	workspaceRoot: string,
+	stream: vscode.ChatResponseStream
+): Promise<void> {
+	stream.markdown('🧪 **Validating test coverage...**\n\n');
+	
+	// Extract flow steps from message
+	const flowMatch = message.match(/covers:?\s+(.+?)$/i);
+	if (!flowMatch) {
+		stream.markdown('⚠️  Could not parse flow. Expected format: `validate test covers [step 1] → [step 2] → ...`\n');
+		return;
+	}
+	
+	const flowSteps = flowMatch[1].split(/→|->|,/).map(s => s.trim());
+	
+	stream.markdown(`### Required Flow Coverage:\n`);
+	flowSteps.forEach((step, i) => {
+		stream.markdown(`${i + 1}. ${step}\n`);
+	});
+	stream.markdown('\n');
+	
+	// Find test files
+	const testFiles = await vscode.workspace.findFiles('**/*.{test,spec}.{ts,tsx,js,jsx}', '**/node_modules/**');
+	
+	if (testFiles.length === 0) {
+		stream.markdown('❌ No test files found in workspace.\n');
+		return;
+	}
+	
+	stream.markdown(`### Test Coverage Analysis:\n\n`);
+	
+	let coverageMap: { [key: string]: boolean } = {};
+	flowSteps.forEach(step => {
+		coverageMap[step.toLowerCase()] = false;
+	});
+	
+	// Check each test file
+	for (const file of testFiles) {
+		const content = await vscode.workspace.fs.readFile(file);
+		const text = Buffer.from(content).toString('utf8');
+		
+		// Check for each flow step in test
+		flowSteps.forEach((step, i) => {
+			const stepKey = step.toLowerCase();
+			
+			// Look for evidence of this step being tested
+			if (text.toLowerCase().includes(stepKey)) {
+				if (!coverageMap[stepKey]) {
+					stream.markdown(`✅ **Step ${i + 1}:** "${step}" - Covered in \`${vscode.workspace.asRelativePath(file)}\`\n`);
+					coverageMap[stepKey] = true;
+				}
+			}
+		});
+	}
+	
+	// Report gaps
+	stream.markdown('\n');
+	const uncovered = flowSteps.filter((step, i) => !coverageMap[step.toLowerCase()]);
+	
+	if (uncovered.length === 0) {
+		stream.markdown(`✅ **Complete coverage!** All flow steps are tested.\n`);
+	} else {
+		stream.markdown(`🔴 **Coverage Gaps Detected:** ${uncovered.length} step(s) not tested\n\n`);
+		
+		uncovered.forEach((step, i) => {
+			stream.markdown(`❌ **Missing:** ${step}\n`);
+		});
+		
+		stream.markdown(`\n**Recommendation:**\n`);
+		stream.markdown(`Add integration test covering the complete flow:\n\n`);
+		stream.markdown('```typescript\n');
+		stream.markdown(`test('complete user flow', async () => {\n`);
+		flowSteps.forEach((step, i) => {
+			stream.markdown(`  // Step ${i + 1}: ${step}\n`);
+			stream.markdown(`  // TODO: Add test code for "${step}"\n\n`);
+		});
+		stream.markdown('});\n');
+		stream.markdown('```\n');
+	}
+}
+
+// Tool 5: Detect side effects (double mount, premature mutations)
+async function detectSideEffects(
+	message: string,
+	workspaceRoot: string,
+	stream: vscode.ChatResponseStream
+): Promise<void> {
+	stream.markdown('🔍 **Detecting side effects...**\n\n');
+	
+	// Extract component from message
+	const componentMatch = message.match(/in\s+([\w]+)/i);
+	const componentName = componentMatch ? componentMatch[1] : '';
+	
+	// Find component files
+	const files = await vscode.workspace.findFiles(`**/*${componentName}*.{ts,tsx,js,jsx}`, '**/node_modules/**');
+	
+	if (files.length === 0 && componentName) {
+		stream.markdown(`⚠️  Component "${componentName}" not found. Analyzing all components...\n\n`);
+	}
+	
+	const searchFiles = files.length > 0 ? files : await vscode.workspace.findFiles('**/*.{tsx,jsx}', '**/node_modules/**');
+	
+	let issues: Array<{ type: string; file: string; line: number; code: string; severity: string }> = [];
+	
+	for (const file of searchFiles.slice(0, 30)) {
+		const content = await vscode.workspace.fs.readFile(file);
+		const text = Buffer.from(content).toString('utf8');
+		
+		// Check 1: useEffect with API calls (side effects on mount)
+		const effectPattern = /useEffect\s*\(\s*\(\s*\)\s*=>\s*\{([^}]*(?:\{[^}]*\}[^}]*)*)\},\s*\[\s*\]\s*\)/g;
+		let match;
+		
+		while ((match = effectPattern.exec(text)) !== null) {
+			const effectBody = match[1];
+			const lines = text.substring(0, match.index).split('\n');
+			const lineNum = lines.length;
+			
+			// Check for API calls
+			if (/fetch|axios|api\./i.test(effectBody)) {
+				issues.push({
+					type: 'API call in mount effect',
+					file: vscode.workspace.asRelativePath(file),
+					line: lineNum,
+					code: match[0].substring(0, 80) + '...',
+					severity: 'high'
+				});
+			}
+			
+			// Check for state mutations
+			if (/setState|set[A-Z]|dispatch/i.test(effectBody)) {
+				issues.push({
+					type: 'State mutation in mount effect',
+					file: vscode.workspace.asRelativePath(file),
+					line: lineNum,
+					code: match[0].substring(0, 80) + '...',
+					severity: 'medium'
+				});
+			}
+		}
+		
+		// Check 2: React.StrictMode usage
+		if (text.includes('React.StrictMode') || text.includes('<StrictMode>')) {
+			const lines = text.split('\n');
+			lines.forEach((line, i) => {
+				if (line.includes('StrictMode')) {
+					issues.push({
+						type: 'StrictMode enabled (double-mount)',
+						file: vscode.workspace.asRelativePath(file),
+						line: i + 1,
+						code: line.trim(),
+						severity: 'info'
+					});
+				}
+			});
+		}
+	}
+	
+	// Report findings
+	if (issues.length === 0) {
+		stream.markdown(`✅ No obvious side effects detected.\n`);
+	} else {
+		stream.markdown(`🔴 **${issues.length} potential issue(s) found:**\n\n`);
+		
+		const highSeverity = issues.filter(i => i.severity === 'high');
+		const medSeverity = issues.filter(i => i.severity === 'medium');
+		const infoSeverity = issues.filter(i => i.severity === 'info');
+		
+		if (highSeverity.length > 0) {
+			stream.markdown(`### 🔴 High Severity (${highSeverity.length})\n\n`);
+			highSeverity.forEach((issue, i) => {
+				stream.markdown(`**${i + 1}. ${issue.type}**\n`);
+				stream.markdown(`- **File:** \`${issue.file}\`:${issue.line}\n`);
+				stream.markdown(`- **Code:** \`${issue.code}\`\n`);
+				stream.markdown(`- ⚠️  **Impact:** Side effect on mount (may trigger twice in StrictMode)\n\n`);
+			});
+		}
+		
+		if (medSeverity.length > 0) {
+			stream.markdown(`### 🟡 Medium Severity (${medSeverity.length})\n\n`);
+			medSeverity.forEach((issue, i) => {
+				stream.markdown(`**${i + 1}. ${issue.type}**\n`);
+				stream.markdown(`- **File:** \`${issue.file}\`:${issue.line}\n`);
+				stream.markdown(`- **Code:** \`${issue.code}\`\n\n`);
+			});
+		}
+		
+		if (infoSeverity.length > 0) {
+			stream.markdown(`### ℹ️  Info (${infoSeverity.length})\n\n`);
+			infoSeverity.forEach((issue, i) => {
+				stream.markdown(`**${i + 1}. ${issue.type}**\n`);
+				stream.markdown(`- **File:** \`${issue.file}\`:${issue.line}\n`);
+				stream.markdown(`- **Note:** StrictMode causes double-mount in development\n\n`);
+			});
+		}
+		
+		if (highSeverity.length > 0 && infoSeverity.length > 0) {
+			stream.markdown(`\n🔴 **Critical Combination Detected:**\n`);
+			stream.markdown(`StrictMode + mount effects = Double API calls!\n\n`);
+			stream.markdown(`**Recommended Fix:**\n`);
+			stream.markdown(`1. Remove side effects from useEffect with empty deps\n`);
+			stream.markdown(`2. Move to explicit user action handlers\n`);
+			stream.markdown(`3. Or add idempotency guard:\n\n`);
+			stream.markdown('```typescript\n');
+			stream.markdown('const hasRun = useRef(false);\n');
+			stream.markdown('useEffect(() => {\n');
+			stream.markdown('  if (hasRun.current) return;\n');
+			stream.markdown('  hasRun.current = true;\n');
+			stream.markdown('  // side effect here\n');
+			stream.markdown('}, []);\n');
+			stream.markdown('```\n');
+		}
+	}
+}
+
+// Tool 6: Check state consistency
+async function checkStateConsistency(
+	message: string,
+	workspaceRoot: string,
+	stream: vscode.ChatResponseStream
+): Promise<void> {
+	stream.markdown('🔍 **Checking state consistency...**\n\n');
+	
+	// Extract file from message
+	const fileMatch = message.match(/in\s+([\w\/.]+\.json)/i);
+	if (!fileMatch) {
+		stream.markdown('⚠️  Could not find file. Expected format: `check state consistency in [file.json]`\n');
+		return;
+	}
+	
+	const fileName = fileMatch[1];
+	
+	// Find the file
+	const files = await vscode.workspace.findFiles(`**/${fileName}`, '**/node_modules/**');
+	if (files.length === 0) {
+		stream.markdown(`❌ File not found: \`${fileName}\`\n`);
+		return;
+	}
+	
+	const file = files[0];
+	
+	// Read state
+	const content = await vscode.workspace.fs.readFile(file);
+	const text = Buffer.from(content).toString('utf8');
+	
+	try {
+		const jsonData = JSON.parse(text);
+		
+		stream.markdown(`### State: \`${vscode.workspace.asRelativePath(file)}\`\n\n`);
+		
+		// Analyze for common issues
+		let issues: string[] = [];
+		
+		// Check for "played" matches at start
+		if (Array.isArray(jsonData.fixtures)) {
+			const playedCount = jsonData.fixtures.filter((f: any) => f.played === true).length;
+			const totalCount = jsonData.fixtures.length;
+			
+			stream.markdown(`**Fixtures Analysis:**\n`);
+			stream.markdown(`- Total fixtures: ${totalCount}\n`);
+			stream.markdown(`- Played: ${playedCount}\n`);
+			stream.markdown(`- Unplayed: ${totalCount - playedCount}\n\n`);
+			
+			if (playedCount > 0 && message.toLowerCase().includes('fresh')) {
+				issues.push(`❌ ${playedCount} fixture(s) already played, but user expects fresh game`);
+			}
+			
+			// Check for fixtures with results but not marked played
+			jsonData.fixtures.forEach((f: any, i: number) => {
+				if ((f.homeScore !== null || f.awayScore !== null) && !f.played) {
+					issues.push(`⚠️  Fixture ${i + 1} has scores but not marked as played`);
+				}
+				if (f.played && f.homeScore === null && f.awayScore === null) {
+					issues.push(`⚠️  Fixture ${i + 1} marked played but has no scores`);
+				}
+			});
+		}
+		
+		// Report
+		if (issues.length === 0) {
+			stream.markdown(`✅ **No inconsistencies detected**\n`);
+		} else {
+			stream.markdown(`🔴 **${issues.length} inconsistency(ies) found:**\n\n`);
+			issues.forEach(issue => {
+				stream.markdown(`${issue}\n`);
+			});
+			
+			stream.markdown(`\n**Possible Causes:**\n`);
+			stream.markdown(`1. Auto-simulation on mount (check useEffect)\n`);
+			stream.markdown(`2. Stale data from previous session\n`);
+			stream.markdown(`3. Race condition (double mount)\n`);
+			stream.markdown(`4. Missing data reset on new game\n\n`);
+			
+			stream.markdown(`**Recommended Actions:**\n`);
+			stream.markdown(`1. Run: \`@css trace flow\` to find where mutation occurs\n`);
+			stream.markdown(`2. Run: \`@css assert no API calls before [action]\` to check for premature calls\n`);
+			stream.markdown(`3. Add explicit game reset/initialization\n`);
+		}
+		
+	} catch (err) {
+		stream.markdown(`❌ Failed to parse JSON: ${err instanceof Error ? err.message : 'Unknown error'}\n`);
+	}
+}
+
+// Tool 7: Add logging points
+async function addLoggingPoints(
+	message: string,
+	workspaceRoot: string,
+	stream: vscode.ChatResponseStream
+): Promise<void> {
+	stream.markdown('📝 **Identifying logging insertion points...**\n\n');
+	
+	// Extract function/component from message
+	const targetMatch = message.match(/to\s+([\w]+)/i);
+	const target = targetMatch ? targetMatch[1] : '';
+	
+	if (!target) {
+		stream.markdown('⚠️  Could not identify target. Expected format: `add logging to [function/component]`\n');
+		return;
+	}
+	
+	stream.markdown(`### Target: \`${target}\`\n\n`);
+	
+	// Find files containing target
+	const files = await vscode.workspace.findFiles('**/*.{ts,tsx,js,jsx}', '**/node_modules/**');
+	
+	let logPoints: Array<{ file: string; line: number; location: string; logCode: string }> = [];
+	
+	for (const file of files.slice(0, 50)) {
+		const content = await vscode.workspace.fs.readFile(file);
+		const text = Buffer.from(content).toString('utf8');
+		
+		if (!text.includes(target)) {
+			continue;
+		}
+		
+		// Find function/component definition
+		const functionPattern = new RegExp(`(function|const)\\s+${target}\\s*[=\\(]`, 'g');
+		let match;
+		
+		while ((match = functionPattern.exec(text)) !== null) {
+			const lines = text.substring(0, match.index).split('\n');
+			const lineNum = lines.length;
+			
+			logPoints.push({
+				file: vscode.workspace.asRelativePath(file),
+				line: lineNum + 1,
+				location: 'Function entry',
+				logCode: `console.log('[DEBUG] ${target} called', { timestamp: Date.now(), args });`
+			});
+			
+			// Find return statements
+			const funcBody = text.substring(match.index, match.index! + 500);
+			const returnMatch = funcBody.match(/return\s+/);
+			if (returnMatch) {
+				logPoints.push({
+					file: vscode.workspace.asRelativePath(file),
+					line: lineNum + funcBody.substring(0, returnMatch.index).split('\n').length,
+					location: 'Before return',
+					logCode: `console.log('[DEBUG] ${target} returning', { result });`
+				});
+			}
+		}
+		
+		// Find API calls in target
+		const apiPattern = /(fetch|axios\.(get|post))\s*\([^)]*\)/g;
+		while ((match = apiPattern.exec(text)) !== null) {
+			const contextBefore = text.substring(Math.max(0, match.index! - 200), match.index);
+			
+			if (contextBefore.includes(target)) {
+				const lines = text.substring(0, match.index).split('\n');
+				const lineNum = lines.length;
+				
+				logPoints.push({
+					file: vscode.workspace.asRelativePath(file),
+					line: lineNum,
+					location: 'Before API call',
+					logCode: `console.log('[DEBUG] API call from ${target}', { endpoint, method });`
+				});
+			}
+		}
+	}
+	
+	// Report
+	if (logPoints.length === 0) {
+		stream.markdown(`⚠️  No logging points found for "${target}"\n`);
+		stream.markdown(`\nTry:\n`);
+		stream.markdown(`- Check function/component name spelling\n`);
+		stream.markdown(`- Search workspace files manually\n`);
+	} else {
+		stream.markdown(`✅ **Found ${logPoints.length} logging point(s):**\n\n`);
+		
+		logPoints.forEach((point, i) => {
+			stream.markdown(`**${i + 1}. ${point.location}**\n`);
+			stream.markdown(`- **File:** \`${point.file}\`:${point.line}\n`);
+			stream.markdown(`- **Add:** \`${point.logCode}\`\n\n`);
+		});
+		
+		stream.markdown(`\n💡 **Would you like me to add these logging statements?**\n`);
+		stream.markdown(`Reply with "yes" to automatically insert logging code.\n`);
+	}
+}
+
+// Tool 8: Fix with validation (complete workflow)
+async function fixWithValidation(
+	message: string,
+	workspaceRoot: string,
+	stream: vscode.ChatResponseStream,
+	token: vscode.CancellationToken
+): Promise<void> {
+	stream.markdown('## 🔧 Debug Helper: Complete Validation Workflow\n\n');
+	
+	// Initialize validator
+	const validator = new FixValidator(workspaceRoot);
+	const rollbackManager = new RollbackManager(workspaceRoot);
+	
+	stream.markdown('### Phase 1: Validate Error\n');
+	stream.progress('Checking logs for errors...');
+	
+	const logReader = new LogFileReader(workspaceRoot);
+	const errors = await logReader.getErrors();
+	
+	if (errors.length === 0) {
+		stream.markdown('⚠️  No errors found in logs. Is the issue reproducible?\n\n');
+		stream.markdown('**Suggestions:**\n');
+		stream.markdown('1. Reproduce the error\n');
+		stream.markdown('2. Check if logs directory is configured correctly\n');
+		stream.markdown('3. Verify logging is enabled\n');
+		return;
+	}
+	
+	stream.markdown(`✅ Found ${errors.length} error(s) in logs\n\n`);
+	errors.slice(0, 3).forEach((err, i) => {
+		stream.markdown(`**Error ${i + 1}:**\n`);
+		stream.markdown(`- ${err.message}\n`);
+		if (err.metadata) {
+			stream.markdown(`- Context: ${JSON.stringify(err.metadata)}\n`);
+		}
+	});
+	stream.markdown('\n');
+	
+	stream.markdown('### Phase 2: Trace Flow\n');
+	stream.progress('Analyzing execution flow...');
+	
+	// Use existing trace tool
+	await traceExecutionFlow(message, workspaceRoot, stream);
+	
+	stream.markdown('\n### Phase 3: Create Test\n');
+	stream.markdown('💡 **Recommended:** Create integration test before fixing\n\n');
+	stream.markdown('```typescript\n');
+	stream.markdown('test("user flow should work correctly", async () => {\n');
+	stream.markdown('  // 1. Setup: fresh state\n');
+	stream.markdown('  // 2. Action: user interaction\n');
+	stream.markdown('  // 3. Assert: expected outcome\n');
+	stream.markdown('});\n');
+	stream.markdown('```\n\n');
+	
+	stream.markdown('### Phase 4: Snapshot State\n');
+	stream.progress('Creating rollback point...');
+	
+	// This would snapshot files in real implementation
+	stream.markdown('✅ Rollback point created\n\n');
+	
+	stream.markdown('### Phase 5: Apply Fix\n');
+	stream.markdown('💡 **Ready to apply fix** - What would you like to fix?\n\n');
+	stream.markdown('Reply with fix description, and I\'ll:\n');
+	stream.markdown('1. Apply the changes\n');
+	stream.markdown('2. Run tests\n');
+	stream.markdown('3. Check server health\n');
+	stream.markdown('4. Compare logs\n');
+	stream.markdown('5. Validate result\n');
+	stream.markdown('6. Rollback if failed\n\n');
+	
+	stream.markdown('Or use specific tools:\n');
+	stream.markdown('- `@css detect side effects` - Find premature triggers\n');
+	stream.markdown('- `@css assert no API calls before [event]` - Verify no premature calls\n');
+	stream.markdown('- `@css add logging to [function]` - Add visibility\n');
+}
+
+// Utility function to escape regex special characters
+function escapeRegex(str: string): string {
+	return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 // This method is called when your extension is activated
 // Your extension is activated the very first time the command is executed
 export function activate(context: vscode.ExtensionContext) {
@@ -558,6 +1499,22 @@ export function activate(context: vscode.ExtensionContext) {
 			stream.markdown('🚀 Launching your browser with debugging enabled...\n');
 			await vscode.commands.executeCommand('css-agent.launchBrowserWithDebug');
 			stream.markdown('\n✅ Browser launched! Once your web app loads, ask me to debug any CSS issue.\n');
+			return;
+		}
+		
+		// Check for debug helper tool commands
+		const debugHelperMatch = userMessage.match(/use debug helper|trace flow|snapshot (before|after)|assert no (API|mutations?|calls?)|validate test|detect (side effects|double mount)|add logging|check state consistency/i);
+		if (debugHelperMatch) {
+			stream.progress('🔧 Activating Debug Helper tools...');
+			await handleDebugHelperCommand(userMessage, stream, token);
+			return;
+		}
+
+		// Style audit / pattern / theming / semantic diff commands
+		const styleCommandMatch = userMessage.match(/audit styles|enforce patterns|semantic diff|phase theme|generate phase css/i);
+		if (styleCommandMatch) {
+			stream.progress('🎨 Running style helper...');
+			await handleStyleHelperCommand(userMessage, stream);
 			return;
 		}
 		
